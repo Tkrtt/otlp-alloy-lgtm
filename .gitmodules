@@ -1,0 +1,4 @@
+[submodule "config-server"]
+	path = config-server
+	url = https://github.com/Tkrtt/alloy-remote-config-server.git
+	branch = master
