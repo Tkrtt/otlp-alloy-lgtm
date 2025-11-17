@@ -1,0 +1,222 @@
+// Alloy configuration for Redis exporter
+remotecfg {
+    url        = "http://alloy-remote-config:8888"
+    id         = constants.hostname
+    attributes = {"name" = "redis-exporter", "component" = "prometheus.exporter.redis", "agent-redis" = "true"}
+}
+
+prometheus.exporter.redis "default" {
+  redis_addr = "redis:6379"
+  namespace  = "redis"
+}
+
+prometheus.relabel "redis" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "redis_$1"
+  }
+}
+
+// Kafka exporter for comprehensive metrics
+prometheus.exporter.kafka "default" {
+  kafka_uris = ["kafka:9092"]
+  topic_regexps = [".*"]
+  topic_exclude_regexps = ["^__.*"]
+  consumer_group_regexps = [".*"]
+  consumer_group_exclude_regexps = ["^console-consumer-.*"]
+  metadata_refresh_interval = "1m"
+  use_tls = false
+  tls_insecure_skip_verify = false
+}
+
+prometheus.relabel "kafka" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "kafka_$1"
+  }
+}
+
+// MongoDB exporter for comprehensive metrics
+prometheus.exporter.mongodb "default" {
+  connection_string = "mongodb://otel:otel@mongodb:27017"
+  collect = [
+    "diagnosticdata",
+    "replicasetstatus",
+    "dbstats",
+    "topmetrics",
+    "indexstats",
+    "collstats",
+  ]
+}
+
+prometheus.relabel "mongodb" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "mongodb_$1"
+  }
+}
+
+// MySQL exporter for comprehensive metrics
+prometheus.exporter.mysql "default" {
+  data_source_names = ["otel:otel@(mysql:3306)/"]
+  enable = [
+    "collect.auto_increment.columns",
+    "collect.binlog_size",
+    "collect.engine_innodb_status",
+    "collect.engine_tokudb_status",
+    "collect.global_status",
+    "collect.global_variables",
+    "collect.info_schema.clientstats",
+    "collect.info_schema.innodb_metrics",
+    "collect.info_schema.plugins",
+    "collect.info_schema.processlist",
+    "collect.info_schema.processlist.limit",
+    "collect.info_schema.tables",
+    "collect.info_schema.tablestats",
+    "collect.info_schema.userstats",
+    "collect.perf_schema.eventsstatements",
+    "collect.perf_schema.eventswaits",
+    "collect.perf_schema.file_events",
+    "collect.perf_schema.file_instances",
+    "collect.perf_schema.indexiowaits",
+    "collect.perf_schema.tableiowaits",
+    "collect.perf_schema.tablelocks",
+    "collect.slave_status",
+  ]
+}
+
+prometheus.relabel "mysql" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "mysql_$1"
+  }
+}
+
+// PostgreSQL exporter for comprehensive metrics
+prometheus.exporter.postgres "default" {
+  data_source_names = ["postgresql://otel:otel@postgres:5432/postgres?sslmode=disable"]
+  disable_settings_metrics = false
+  include_database = ["*"]
+  exclude_database = ["template0", "template1"]
+  include_exporter_database = true
+  auto_discover_databases = true
+  exclude_databases = ["template0", "template1"]
+}
+
+prometheus.relabel "postgres" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "postgres_$1"
+  }
+}
+
+// MinIO metrics scraping
+prometheus.scrape "minio" {
+  targets = ["minio:9000"]
+  forward_to = [prometheus.relabel.minio.receiver]
+  scrape_interval = "30s"
+  metrics_path = "/minio/v2/metrics/cluster"
+}
+
+prometheus.relabel "minio" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "minio_$1"
+  }
+}
+
+// RabbitMQ metrics scraping
+prometheus.scrape "rabbitmq" {
+  targets = ["rabbitmq:15692"]
+  forward_to = [prometheus.relabel.rabbitmq.receiver]
+  scrape_interval = "30s"
+  metrics_path = "/metrics"
+}
+
+prometheus.relabel "rabbitmq" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "rabbitmq_$1"
+  }
+}
+
+// Add log collection from Redis if needed
+loki.relabel "redis_logs" {
+  forward_to = [loki.write.loki.receiver]
+
+  rule {
+    source_labels = ["job"]
+    target_label  = "job"
+    replacement   = "redis_logs"
+  }
+
+  rule {
+    source_labels = ["instance"]
+    target_label  = "redis_instance"
+    replacement   = "${1}"
+  }
+}
+
+loki.write "loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+
+  // Ensure proper batching and sending
+  external_labels = {
+    "cluster" = "local",
+    "instance" = constants.hostname,
+  }
+}
+
+prometheus.remote_write "mimir" {
+  endpoint {
+    url = "http://mimir:8080/api/v1/push"
+
+
+    // Add proper configuration for batching and retries
+    queue_config {
+      capacity             = 10000
+      max_shards         = 200
+      min_shards         = 1
+      max_samples_per_send = 2000
+      batch_send_deadline  = "5s"
+      min_backoff        = "30ms"
+      max_backoff        = "5s"
+      retry_on_http_429  = true
+    }
+
+    metadata_config {
+      send         = true
+      send_interval = "1m"
+    }
+  }
+}

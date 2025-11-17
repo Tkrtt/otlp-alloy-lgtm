@@ -1,0 +1,139 @@
+services:
+  # Config server for remote Alloy configurations
+  alloy-remote-config:
+    build: ./config-server
+    ports:
+      - "8080:8080"  # HTTP port
+      - "8888:8888"  # gRPC port
+    environment:
+      - HTTP_PORT=8080
+      - GRPC_PORT=8888
+      - CONFIG_FOLDER=/conf
+    volumes:
+      - ./alloy/remotecfg:/conf:ro  # Mount template files for live reload
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/templates"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - monitoring
+
+  # First Alloy instance - collects from system and forwards to second alloy via OTLP
+  alloy-agent:
+    image: grafana/alloy:latest
+    command: [
+      "run",
+      "--server.http.listen-addr=0.0.0.0:12345",
+      "--config.format=alloy",
+      "/etc/alloy/config.alloy"
+    ]
+    ports:
+      - "12345:12345"  # Alloy UI for agent
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro  # For cAdvisor
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    depends_on:
+      - alloy-remote-config
+    networks:
+      - monitoring
+    privileged: true
+
+  # Second Alloy instance - receives OTLP and forwards to LGTM stack
+  alloy-gateway:
+    image: grafana/alloy:latest
+    command: [
+      "run",
+      "--server.http.listen-addr=0.0.0.0:12346",
+      "--config.format=alloy",
+      "/etc/alloy/gateway-config.alloy"
+    ]
+    ports:
+      - "12346:12346"  # Alloy UI for gateway
+    volumes:
+      - ./alloy/gateway-config.alloy:/etc/alloy/gateway-config.alloy:ro
+    depends_on:
+      - mimir
+      - loki
+      - tempo
+    networks:
+      - monitoring
+
+  # Mimir for metrics storage
+  mimir:
+    image: grafana/mimir:2.12.0
+    command: [
+      "-target=all",
+    ]
+    ports:
+      - "9091:9091"  # HTTP
+      - "8090:8080"  # gRPC
+    volumes:
+      - mimir_data:/tmp/mimir
+    networks:
+      - monitoring
+
+  # Loki for log aggregation
+  loki:
+    image: grafana/loki:3.0.0
+    ports:
+      - "3100:3100"  # HTTP
+    volumes:
+      - ./loki/loki.yml:/etc/loki/loki.yml
+    networks:
+      - monitoring
+
+  # Tempo for trace storage
+  tempo:
+    image: grafana/tempo:2.6.0
+    command: [ "-config.file=/etc/tempo.yml" ]
+    ports:
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+      - "3200:3200"   # HTTP
+    volumes:
+      - ./tempo:/etc
+      - tempo_data:/tmp/tempo
+    networks:
+      - monitoring
+
+  # Grafana for visualization
+  grafana:
+    image: grafana/grafana-enterprise:11.0.0
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_USER=admin
+    depends_on:
+      - mimir
+      - loki
+      - tempo
+    networks:
+      - monitoring
+
+  # Example service to monitor: Redis
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    networks:
+      - monitoring
+
+networks:
+  monitoring:
+    driver: bridge
+
+volumes:
+  grafana_data:
+  tempo_data:
+  loki_data:
+  mimir_data:

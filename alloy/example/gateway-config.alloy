@@ -1,0 +1,64 @@
+// Gateway configuration for Alloy - receives OTLP and forwards to LGTM stack
+
+logging {
+    level  = "debug"
+    format = "logfmt"
+}
+
+// OTLP receiver to accept data from the first Alloy agent
+otelcol.receiver.otlp "default" {
+    grpc {
+        endpoint = "0.0.0.0:4317"
+    }
+    http {
+        endpoint = "0.0.0.0:4318"
+    }
+
+    output {
+        metrics = [otelcol.processor.batch.default.input]
+        logs    = [otelcol.processor.batch.default.input]
+        traces  = [otelcol.processor.batch.default.input]
+    }
+}
+
+// Batch processor for better performance
+otelcol.processor.batch "default" {
+    timeout = "1s"
+    send_batch_size = 1024
+    
+    output {
+        metrics = [otelcol.exporter.otlp.mimir.input]
+        logs    = [otelcol.exporter.otlp.loki.input]
+        traces  = [otelcol.exporter.otlp.tempo.input]
+    }
+}
+
+// OTLP exporter for metrics to Mimir
+otelcol.exporter.otlp "mimir" {
+    client {
+        endpoint = "http://mimir:8090"
+        tls {
+            insecure = true
+        }
+    }
+}
+
+// OTLP exporter for logs to Loki
+otelcol.exporter.otlp "loki" {
+    client {
+        endpoint = "http://loki:3100"
+        tls {
+            insecure = true
+        }
+    }
+}
+
+// OTLP exporter for traces to Tempo
+otelcol.exporter.otlp "tempo" {
+    client {
+        endpoint = "http://tempo:4317"
+        tls {
+            insecure = true
+        }
+    }
+}

@@ -1,0 +1,100 @@
+// Alloy configuration for unix exporter with remotecfg integration
+remotecfg {
+    url        = "http://alloy-remote-config:8888"
+    id         = constants.hostname
+    attributes = {"name" = "unix-exporter", "component" = "prometheus.exporter.unix"}
+}
+
+prometheus.exporter.unix "default" {
+  procfs_path = "/host/proc"
+  sysfs_path  = "/host/sys"
+  rootfs_path = "/host/rootfs"
+}
+
+prometheus.relabel "forward" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(node_|process_|go_).+"
+    target_label  = "__name__"
+    replacement   = "unix_$1"
+  }
+}
+
+// Add log collection from system logs using file source
+loki.source.file "system_logs" {
+  targets = [
+    {"__path__" = "/host/var/log/*.log", "job" = "varlogs"},
+    {"__path__" = "/host/var/log/syslog", "job" = "syslog"},
+    {"__path__" = "/host/var/log/messages", "job" = "messages"},
+  ]
+
+  forward_to = [loki.relabel.syslogs.receiver]
+}
+
+loki.relabel "syslogs" {
+  forward_to = [loki.write.loki.receiver]
+
+  rule {
+    source_labels = ["__path__"]
+    target_label  = "filename"
+    replacement   = "${1}"
+  }
+
+  rule {
+    source_labels = ["job"]
+    target_label  = "job"
+    replacement   = "system_logs"
+  }
+
+  rule {
+    target_label  = "cluster"
+    replacement   = "local"
+  }
+
+  rule {
+    target_label  = "instance"
+    replacement   = constants.hostname
+  }
+}
+
+loki.write "loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+
+  // Ensure proper batching and sending
+  external_labels = {
+    "cluster" = "local",
+    "instance" = constants.hostname,
+  }
+}
+
+prometheus.remote_write "mimir" {
+  endpoint {
+    url = "http://mimir:8080/api/v1/push"
+
+    basic_auth {
+      username = "prometheus"
+      password = "password"
+    }
+
+    // Add proper configuration for batching and retries
+    queue_config {
+      capacity             = 10000
+      max_shards         = 200
+      min_shards         = 1
+      max_samples_per_send = 2000
+      batch_send_deadline  = "5s"
+      min_backoff        = "30ms"
+      max_backoff        = "5s"
+      retry_on_http_429  = true
+    }
+
+    metadata_config {
+      send         = true
+      send_interval = "1m"
+    }
+  }
+}

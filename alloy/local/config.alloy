@@ -1,0 +1,186 @@
+// Local LGTM Stack Configuration for comparison/testing
+// This is for reference - the actual config will come from the remote config server
+
+logging {
+    level  = "debug"
+    format = "logfmt"
+}
+
+// Unix system metrics exporter
+prometheus.exporter.unix "default" {
+    procfs_path = "/proc"
+    sysfs_path  = "/sys"
+    rootfs_path = "/rootfs"
+
+    collectors = [
+        "cpu",
+        "diskstats", 
+        "filesystem",
+        "loadavg",
+        "meminfo",
+        "netdev",
+        "time",
+        "uname",
+    ]
+}
+
+// CAdvisor metrics exporter for container metrics
+prometheus.exporter.cadvisor "default" {
+    url = "unix:///var/run/docker.sock"
+    docker_host = "unix:///var/run/docker.sock"
+}
+
+// Pyroscope Java profiling integration
+pyroscope.java "default" {
+    server_url = "http://pyroscope:4040"
+    application_name = "java-app-local"
+}
+
+// Docker log source for Loki
+loki.source.docker "default" {
+    host = "unix:///var/run/docker.sock"
+    target_limit = 100
+    labels = {
+        job = "docker_logs"
+    }
+    
+    relabel_rules = [
+        {
+            source_labels = ["__meta_docker_container_name"],
+            target_label  = "container",
+            replacement   = "${1}",
+        },
+        {
+            source_labels = ["__meta_docker_container_image"],
+            target_label  = "image",
+        },
+        {
+            source_labels = ["__meta_docker_container_id"],
+            target_label  = "container_id",
+        },
+    ]
+}
+
+// OTLP receiver for metrics, logs, and traces
+otelcol.receiver.otlp "default" {
+    grpc {
+        endpoint = "0.0.0.0:4317"
+    }
+    http {
+        endpoint = "0.0.0.0:4318"
+    }
+
+    output {
+        metrics = [otelcol.processor.attributes.default.input, otelcol.processor.batch.default.input]
+        logs    = [otelcol.processor.attributes.default.input, otelcol.processor.batch.default.input]
+        traces  = [otelcol.processor.attributes.default.input, otelcol.processor.batch.default.input]
+    }
+}
+
+// Attribute processor to add common labels
+otelcol.processor.attributes "default" {
+    action {
+        key = "service.name"
+        value = "local-test"
+        action = "upsert"
+    }
+    
+    output {
+        metrics = [otelcol.processor.batch.default.input]
+        logs    = [otelcol.processor.batch.default.input]
+        traces  = [otelcol.processor.batch.default.input]
+    }
+}
+
+// Batch processor for better performance
+otelcol.processor.batch "default" {
+    timeout = "1s"
+    send_batch_size = 1024
+    
+    output {
+        metrics = [otelcol.exporter.otlp.mimir.input, otelcol.exporter.otlp.loki.input, otelcol.exporter.otlp.tempo.input]
+        logs    = [otelcol.exporter.otlp.loki.input]
+        traces  = [otelcol.exporter.otlp.tempo.input]
+    }
+}
+
+// OTLP exporter for metrics to Mimir
+otelcol.exporter.otlp "mimir" {
+    client {
+        endpoint = "http://mimir:8080"
+        tls {
+            insecure = true
+        }
+    }
+}
+
+// OTLP exporter for logs to Loki
+otelcol.exporter.otlp "loki" {
+    client {
+        endpoint = "http://loki:3100"
+        tls {
+            insecure = true
+        }
+    }
+}
+
+// OTLP exporter for traces to Tempo
+otelcol.exporter.otlp "tempo" {
+    client {
+        endpoint = "http://tempo:4317"
+        tls {
+            insecure = true
+        }
+    }
+}
+
+// Remote write metrics to Mimir
+prometheus.remote_write "mimir" {
+    endpoint {
+        url = "http://mimir:8080/api/v1/push"
+        
+        basic_auth {
+            username = "prometheus"
+            password = "password"
+        }
+        
+        queue_config {
+            capacity             = 10000
+            max_shards         = 200
+            min_shards         = 1
+            max_samples_per_send = 2000
+            batch_send_deadline  = "5s"
+            min_backoff        = "30ms"
+            max_backoff        = "5s"
+            retry_on_http_429  = true
+        }
+        
+        metadata_config {
+            send         = true
+            send_interval = "1m"
+        }
+    }
+    
+    headers = {
+        "X-Scope-OrgID" = "anonymous"
+    }
+}
+
+// Loki write configuration
+loki.write "loki" {
+    endpoint {
+        url = "http://loki:3100/loki/api/v1/push"
+    }
+    
+    external_labels = {
+        "cluster" = "local",
+        "instance" = "local-test",
+    }
+    
+    http_client_config {
+        basic_auth {
+            username = "loki"
+            password = "password"
+        }
+    }
+}

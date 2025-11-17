@@ -1,0 +1,26 @@
+multitenancy_enabled: false
+
+blocks_storage:
+  backend: filesystem
+  bucket_store:
+    sync_dir: /data/bucket_store/sync_dir
+  filesystem:
+    dir: /data/filesystem
+  tsdb:
+    dir: /data/tsdb
+
+compactor:
+  data_dir: /data/compactor/data_dir
+
+ingester:
+  ring:
+    replication_factor: 1
+
+ruler_storage:
+  backend: filesystem
+  filesystem:
+    dir: /data/ruler_storage
+
+store_gateway:
+  sharding_ring:
+    replication_factor: 1

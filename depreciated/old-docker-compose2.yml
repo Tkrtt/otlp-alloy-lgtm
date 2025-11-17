@@ -1,0 +1,154 @@
+services:
+  # Config server for remote Alloy configurations
+  alloy-remote-config:
+    build: ./config-server
+    ports:
+      - "8080:8080"  # HTTP port
+      - "8888:8888"  # gRPC port
+    environment:
+      - HTTP_PORT=8080
+      - GRPC_PORT=8888
+      - CONFIG_FOLDER=/conf
+    volumes:
+      - ./config-server/conf:/conf:ro  # Mount template files for live reload
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/templates"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - monitoring
+
+  # Mimir for metrics storage
+  mimir:
+    image: grafana/mimir:2.12.0
+    command: |
+      -target=all
+      -server.grpc.listen-port=8080
+      -server.http.listen-port=9090
+      -distributor.replication-factor=1
+      -ingester.ring.replication-factor=1
+      -blocks-storage.s3.endpoint-url=http://minio:9000
+      -blocks-storage.s3.bucket-name=mimir-blocks
+      -blocks-storage.s3.access-key-id=minioadmin
+      -blocks-storage.s3.secret-access-key=minioadmin
+      -blocks-storage.backend=s3
+      -blocks-storage.s3.insecure=true
+      -blocks-storage.s3.region=us-east-1
+    ports:
+      - "9090:9090"  # HTTP
+      - "8080:8080"  # gRPC
+    depends_on:
+      - minio
+    networks:
+      - monitoring
+
+  # Loki for log aggregation
+  loki:
+    image: grafana/loki:3.0.0
+    command: |
+      -config.file=/etc/loki/local-config.yaml
+      -boltdb.shipper.active-index-directory=/loki/index
+      -boltdb.shipper.cache-location=/loki/cache
+      -common.storage.s3.endpoint=http://minio:9000
+      -common.storage.s3.bucketnames=loki-chunks
+      -common.storage.s3.access-key-id=minioadmin
+      -common.storage.s3.secret-access-key=minioadmin
+      -common.storage.s3.insecure=true
+      -common.storage.backend=s3
+    ports:
+      - "3100:3100"  # HTTP
+    volumes:
+      - ./loki:/etc/loki
+    depends_on:
+      - minio
+    networks:
+      - monitoring
+
+  # Tempo for trace storage
+  tempo:
+    image: grafana/tempo:2.6.0
+    command: [ "-config.file=/etc/tempo.yml" ]
+    ports:
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+      - "3200:3200"   # HTTP
+    volumes:
+      - ./tempo:/etc
+      - tempo_data:/tmp/tempo
+    networks:
+      - monitoring
+
+  # Grafana for visualization
+  grafana:
+    image: grafana/grafana-enterprise:11.0.0
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_USER=admin
+    depends_on:
+      - mimir
+      - loki
+      - tempo
+    networks:
+      - monitoring
+
+  # MinIO for object storage (used by mimir and loki)
+  minio:
+    image: minio/minio:RELEASE.2024-05-27T01-20-00Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio_data:/data
+    networks:
+      - monitoring
+
+  # Example service to monitor: Redis
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    networks:
+      - monitoring
+
+  # Alloy collector using remote config
+  alloy:
+    image: grafana/alloy:latest
+    command: [
+      "run",
+      "--server.http.listen-addr=0.0.0.0:12345",
+      "--config.format=alloy",
+      "/etc/alloy/config.alloy"
+    ]
+    ports:
+      - "12345:12345"  # Alloy UI
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+    depends_on:
+      - alloy-remote-config
+      - mimir
+      - loki
+      - tempo
+    networks:
+      - monitoring
+
+networks:
+  monitoring:
+    driver: bridge
+
+volumes:
+  grafana_data:
+  tempo_data:
+  loki_data:
+  minio_data:

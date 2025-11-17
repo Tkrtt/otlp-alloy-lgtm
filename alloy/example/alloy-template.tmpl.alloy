@@ -1,0 +1,296 @@
+// Dynamic Alloy configuration template with conditional blocks based on attributes
+
+{{- if eq .AgentType "docker" -}}
+// Docker container discovery and metrics collection
+discovery.docker "local" {
+  host = "unix:///var/run/docker.sock"
+  refresh_interval = "60s"
+}
+
+prometheus.scrape "docker" {
+  targets    = discovery.docker.local.targets
+  forward_to = [prometheus.relabel.docker.receiver]
+  scrape_interval = "15s"
+}
+
+prometheus.relabel "docker" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "docker_$1"
+  }
+}
+
+// Docker log collection
+loki.source.docker "default" {
+  host = "unix:///var/run/docker.sock"
+  targets = discovery.docker.local.targets
+  forward_to = [loki.relabel.docker.receiver]
+
+  relabel_rules = [
+    {
+      source_labels = ["__meta_docker_container_name"],
+      target_label  = "container",
+      replacement   = "${1}",
+    },
+    {
+      source_labels = ["__meta_docker_container_image"],
+      target_label  = "image",
+    },
+    {
+      source_labels = ["__meta_docker_container_id"],
+      target_label  = "container_id",
+    },
+  ]
+}
+
+loki.relabel "docker" {
+  forward_to = [loki.write.loki.receiver]
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    target_label  = "container"
+    replacement   = "${1}"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_image"]
+    target_label  = "image"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_id"]
+    target_label  = "container_id"
+  }
+}
+{{- end }}
+
+{{- if eq .AgentType "postgres" -}}
+// PostgreSQL exporter with metrics collection
+prometheus.exporter.postgres "default" {
+  data_source_names = ["postgresql://otel:otel@{{ .ServiceNamespace }}_DB:5432/postgres?sslmode=disable"]
+  disable_settings_metrics = false
+  include_database = ["*"]
+  exclude_database = ["template0", "template1"]
+  include_exporter_database = true
+  auto_discover_databases = true
+  exclude_databases = ["template0", "template1"]
+}
+
+prometheus.relabel "postgres" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "postgres_$1"
+  }
+}
+{{- end }}
+
+{{- if eq .AgentType "mysql" -}}
+// MySQL exporter with metrics collection
+prometheus.exporter.mysql "default" {
+  data_source_names = ["otel:otel@(mysql:3306)/"]
+  enable = [
+    "collect.auto_increment.columns",
+    "collect.binlog_size",
+    "collect.engine_innodb_status",
+    "collect.engine_tokudb_status",
+    "collect.global_status",
+    "collect.global_variables",
+    "collect.info_schema.clientstats",
+    "collect.info_schema.innodb_metrics",
+    "collect.info_schema.plugins",
+    "collect.info_schema.processlist",
+    "collect.info_schema.processlist.limit",
+    "collect.info_schema.tables",
+    "collect.info_schema.tablestats",
+    "collect.info_schema.userstats",
+    "collect.perf_schema.eventsstatements",
+    "collect.perf_schema.eventswaits",
+    "collect.perf_schema.file_events",
+    "collect.perf_schema.file_instances",
+    "collect.perf_schema.indexiowaits",
+    "collect.perf_schema.tableiowaits",
+    "collect.perf_schema.tablelocks",
+    "collect.slave_status",
+  ]
+}
+
+prometheus.relabel "mysql" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "mysql_$1"
+  }
+}
+{{- end }}
+
+{{- if eq .AgentType "mongodb" -}}
+// MongoDB exporter with metrics collection
+prometheus.exporter.mongodb "default" {
+  // Connection string for MongoDB
+  connection_string = "mongodb://otel:otel@{{ .ServiceNamespace }}_DB:27017"
+  // Collect all available metrics
+  collect = [
+    "diagnosticdata",
+    "replicasetstatus",
+    "dbstats",
+    "topmetrics",
+    "indexstats",
+    "collstats"
+  ]
+}
+
+prometheus.relabel "mongodb" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "mongodb_$1"
+  }
+}
+{{- end }}
+
+{{- if eq .AgentType "kafka" -}}
+// Kafka exporter with metrics collection
+prometheus.exporter.kafka "default" {
+  // Kafka broker addresses
+  kafka_uris = ["{{ .ServiceNamespace }}_KAFKA:9092"]
+  // Topics to include/exclude
+  topic_regexps = [".*"]
+  topic_exclude_regexps = ["^__.*"]
+  // Consumer group settings
+  consumer_group_regexps = [".*"]
+  consumer_group_exclude_regexps = ["^console-consumer-.*"]
+  // Metadata refresh interval
+  metadata_refresh_interval = "1m"
+  // Whether to use TLS
+  use_tls = false
+  // Whether to skip TLS verification
+  tls_insecure_skip_verify = false
+}
+
+prometheus.relabel "kafka" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "kafka_$1"
+  }
+}
+{{- end }}
+
+{{- if eq .AgentType "minio" -}}
+// MinIO metrics scraping
+prometheus.scrape "minio" {
+  targets = ["{{ .ServiceNamespace }}_MINIO:9000"]
+  forward_to = [prometheus.relabel.minio.receiver]
+  scrape_interval = "30s"
+  metrics_path = "/minio/v2/metrics/cluster"
+}
+
+prometheus.relabel "minio" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "minio_$1"
+  }
+}
+{{- end }}
+
+{{- if eq .AgentType "rabbitmq" -}}
+// RabbitMQ metrics scraping
+prometheus.scrape "rabbitmq" {
+  targets = ["{{ .ServiceNamespace }}_RABBITMQ:15692"]
+  forward_to = [prometheus.relabel.rabbitmq.receiver]
+  scrape_interval = "30s"
+  metrics_path = "/metrics"
+}
+
+prometheus.relabel "rabbitmq" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(.+)"
+    target_label  = "__name__"
+    replacement   = "rabbitmq_$1"
+  }
+}
+{{- end }}
+
+/* ------------------------------------------
+Unix system metrics
+*/ ------------------------------------------
+prometheus.exporter.unix "default" {
+  procfs_path = "/host/proc"
+  sysfs_path  = "/host/sys"
+  rootfs_path = "/host/rootfs"
+}
+
+prometheus.relabel "unix" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "^(node_|process_|go_).+"
+    target_label  = "__name__"
+    replacement   = "unix_$1"
+  }
+}
+
+// Common remote write configuration to Mimir
+prometheus.remote_write "mimir" {
+  endpoint {
+    url = "http://mimir:8080/api/v1/push"
+
+    basic_auth {
+      username = "prometheus"
+      password = "password"
+    }
+
+    queue_config {
+      capacity             = 10000
+      max_shards         = 200
+      min_shards         = 1
+      max_samples_per_send = 2000
+      batch_send_deadline  = "5s"
+      min_backoff        = "30ms"
+      max_backoff        = "5s"
+      retry_on_http_429  = true
+    }
+
+    metadata_config {
+      send         = true
+      send_interval = "1m"
+    }
+  }
+}
+
+// Common Loki write configuration
+loki.write "loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+
+  external_labels = {
+    "cluster" = "local",
+    "instance" = constants.hostname,
+  }
+}

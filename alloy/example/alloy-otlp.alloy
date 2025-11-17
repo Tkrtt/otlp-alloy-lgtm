@@ -1,0 +1,92 @@
+// Alloy configuration for OTLP metrics, logs, and traces
+remotecfg {
+    url        = "http://alloy-remote-config:8888"
+    id         = constants.hostname
+    attributes = {"name" = "otlp-collector", "component" = "otelcol.receiver.otlp"}
+}
+
+otelcol.receiver.otlp "default" {
+  grpc {
+    endpoint = "0.0.0.0:4317"
+  }
+
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+
+  output {
+    metrics = [otelcol.processor.transform.metrics.input]
+    logs    = [otelcol.processor.transform.logs.input]
+    traces  = [otelcol.processor.transform.traces.input]
+  }
+}
+
+otelcol.processor.transform "metrics" {
+  output {
+    metrics = [otelcol.exporter.prometheus.default.input]
+  }
+}
+
+otelcol.processor.transform "logs" {
+  output {
+    logs = [otelcol.exporter.loki.default.input]
+  }
+}
+
+otelcol.processor.transform "traces" {
+  output {
+    traces = [otelcol.exporter.otlp.mimir_traces.input]
+  }
+}
+
+otelcol.exporter.prometheus "default" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+}
+
+otelcol.exporter.loki "default" {
+  forward_to = [loki.write.loki.receiver]
+}
+
+otelcol.exporter.otlp "mimir_traces" {
+  client {
+    endpoint = "http://tempo:4317"
+    tls {
+      insecure = true
+    }
+  }
+}
+
+loki.write "loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+
+  // Ensure proper batching and sending
+  external_labels = {
+    "cluster" = "local",
+    "instance" = constants.hostname,
+  }
+}
+
+prometheus.remote_write "mimir" {
+  endpoint {
+    url = "http://mimir:8080/api/v1/push"
+
+    // Add proper configuration for batching and retries
+    queue_config {
+      capacity             = 10000
+      max_shards         = 200
+      min_shards         = 1
+      max_samples_per_send = 2000
+      batch_send_deadline  = "5s"
+      min_backoff        = "30ms"
+      max_backoff        = "5s"
+      retry_on_http_429  = true
+    }
+
+    metadata_config {
+      send         = true
+      send_interval = "1m"
+    }
+  }
+}
